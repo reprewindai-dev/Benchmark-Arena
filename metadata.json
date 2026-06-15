@@ -1,0 +1,6 @@
+{
+  "name": "Veklom API Trust & Rankings",
+  "description": "Standard-setting trust layer, evaluation database, and real-time observability arena for high-impact production REST, settlement, and payment APIs under strict data residency guidelines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
