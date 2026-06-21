@@ -428,6 +428,32 @@ setInterval(() => {
   if (signalLogs.length > 50) signalLogs.pop();
 }, 6000);
 
+// --- x402 Discovery & Veklom ID ---
+
+app.get("/.well-known/x402.json", (_req, res) => {
+  res.json({
+    x402_version: 2,
+    provider: "Veklom Nexus Protocol — API Benchmark Arena",
+    network: "eip155:8453",
+    payTo: "0xCC34553b4e6332ffb9C1b61E22436ACA53113D1d",
+    currency: "USDC",
+    identity: {
+      veklom_id_app: "6a20f24cc341f72c2f573eb5",
+      veklom_id_wallet: "0x3a74772e925b54F7dAD7FD95c9Ba30825033f970",
+      verification_domain: "veklom-id.vercel.app",
+    },
+    routes: [
+      { route: "GET /api/state", price: "$0.003", description: "Full benchmark arena state — leaderboard, prediction pools, signal logs.", tags: ["nexus", "benchmark", "leaderboard", "veklom"] },
+      { route: "POST /api/bet", price: "$0.010", description: "Place a prediction stake on API SLA outcomes.", tags: ["nexus", "staking", "prediction", "veklom"] },
+      { route: "POST /api/compile", price: "$0.015", description: "Compile a governed benchmark plan via VABP protocol.", tags: ["nexus", "compile", "vabp", "governance", "veklom"] },
+    ],
+    discovery: {
+      bazaar: "https://bazaar.cdp.coinbase.com",
+      veklom_id: "https://veklom-id.vercel.app",
+    },
+  });
+});
+
 // --- API Router Endpoints ---
 
 // 1. Get entire app state
