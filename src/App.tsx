@@ -17,9 +17,10 @@ import {
   Download,
   Upload,
   BookOpen,
-  HelpCircle
+  HelpCircle,
+  Shield
 } from "lucide-react";
-import { APIMetrics, SLAStakingPool, ObservabilityOracleSignal, MCPAPICompilationResult } from "./types";
+import { APIMetrics, SLAStakingPool, ObservabilityOracleSignal, MCPAPICompilationResult, TrustNode } from "./types";
 
 export default function App() {
   // Global State containing server benchmarks, pools and user simulated wallet balance
@@ -27,6 +28,7 @@ export default function App() {
   const [apiBenchmarks, setApiBenchmarks] = useState<APIMetrics[]>([]);
   const [predictionPools, setPredictionPools] = useState<SLAStakingPool[]>([]);
   const [signalLogs, setSignalLogs] = useState<ObservabilityOracleSignal[]>([]);
+  const [trustNodes, setTrustNodes] = useState<TrustNode[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [submittingBet, setSubmittingBet] = useState<string | null>(null);
 
@@ -60,6 +62,7 @@ export default function App() {
         setApiBenchmarks(data.apiBenchmarks);
         setPredictionPools(data.predictionPools);
         setSignalLogs(data.signalLogs);
+        setTrustNodes(data.trustNodes || []);
       }
     } catch (err) {
       console.error("Failed to sync server state:", err);
@@ -325,6 +328,33 @@ export default function App() {
                     </div>
                   ))
                 )}
+              </div>
+            </div>
+
+            {/* Trust Node Matrix */}
+            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 flex flex-col space-y-3">
+              <div className="flex items-center justify-between pb-3 border-b border-neutral-900">
+                <div className="flex items-center space-x-2">
+                  <Shield className="w-4 h-4 text-[#00FF66]" />
+                  <span className="text-xs font-mono font-semibold tracking-wider text-neutral-300">TRUST NODE MATRIX</span>
+                </div>
+                <span className="text-[10px] font-mono text-emerald-400">Consensus Active</span>
+              </div>
+              <div className="space-y-2.5">
+                {trustNodes.map((node) => (
+                  <div key={node.id} className="flex items-center justify-between p-2.5 rounded-lg bg-neutral-900/40 border border-neutral-850 text-xs font-mono">
+                    <div>
+                      <div className="font-semibold text-neutral-200">{node.name}</div>
+                      <div className="text-[9px] text-neutral-500">{node.region} (Weight: {node.weight})</div>
+                    </div>
+                    <div className="text-right">
+                      <div className={`font-bold ${node.trustScore > 98 ? 'text-[#00FF66]' : node.trustScore > 90 ? 'text-amber-400' : 'text-rose-400'}`}>
+                        {node.trustScore}%
+                      </div>
+                      <div className="text-[9px] text-neutral-500">Reputation</div>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

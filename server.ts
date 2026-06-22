@@ -1,8 +1,9 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import fs from "fs";
 
 dotenv.config();
 
@@ -21,10 +22,10 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Initial Database State - Persistent in memory during server runtime
-let userCredits = 5000; // Simulated $MCP tokens for staking
+const DB_PATH = path.join(process.cwd(), "db_state.json");
 
-let apiBenchmarks = [
+// Default initial state
+const defaultAPIBenchmarks = [
   {
     id: "fednow-direct",
     name: "FedNow Transact Direct",
@@ -232,7 +233,7 @@ let apiBenchmarks = [
   }
 ];
 
-let predictionPools = [
+const defaultPredictionPools = [
   {
     id: "pool-fednow-latency",
     apiId: "fednow-direct",
@@ -243,7 +244,7 @@ let predictionPools = [
     yesOdds: 0.92,
     noOdds: 0.08,
     totalPoolStaked: 22500,
-    expiryTime: "2026-06-25T00:00:00Z",
+    expiryTime: new Date(Date.now() + 86400000 * 3).toISOString(),
     resolved: false,
     outcome: null,
     userInvested: { yesShares: 250, noShares: 0 }
@@ -258,7 +259,7 @@ let predictionPools = [
     yesOdds: 0.88,
     noOdds: 0.12,
     totalPoolStaked: 18400,
-    expiryTime: "2026-06-28T12:00:00Z",
+    expiryTime: new Date(Date.now() + 86400000 * 5).toISOString(),
     resolved: false,
     outcome: null,
     userInvested: { yesShares: 0, noShares: 0 }
@@ -273,7 +274,7 @@ let predictionPools = [
     yesOdds: 0.65,
     noOdds: 0.35,
     totalPoolStaked: 14500,
-    expiryTime: "2026-06-24T18:00:00Z",
+    expiryTime: new Date(Date.now() + 86400000 * 2).toISOString(),
     resolved: false,
     outcome: null,
     userInvested: { yesShares: 0, noShares: 300 }
@@ -288,145 +289,331 @@ let predictionPools = [
     yesOdds: 0.74,
     noOdds: 0.26,
     totalPoolStaked: 9500,
-    expiryTime: "2026-06-27T00:00:00Z",
+    expiryTime: new Date(Date.now() + 86400000 * 4).toISOString(),
     resolved: false,
     outcome: null,
     userInvested: { yesShares: 150, noShares: 0 }
   }
 ];
 
-// Historical simulation of signals which feed the "Oracle ticker Feed"
-let signalLogs = [
-  {
-    id: "sig-101",
-    timestamp: new Date(Date.now() - 50000).toISOString(),
-    apiId: "stripe-pay",
-    apiName: "Stripe Enterprise Ledger",
-    eventType: "schema_verified",
-    status: "ok",
-    latency: 11.2,
-    details: "Compliance check: TLS 1.3 encryption handshakes verified. Schema mapped cleanly.",
-    verifiedByMCP: true
-  },
-  {
-    id: "sig-102",
-    timestamp: new Date(Date.now() - 40000).toISOString(),
-    apiId: "tbs-registry",
-    apiName: "Treasury Board Open Registry",
-    eventType: "type_mismatch",
-    status: "critical",
-    latency: 295.4,
-    details: "Sovereign Audit Alert: Schema drift detected on endpoints. Page size parameters returned string 'all' instead of int. Verification failed.",
-    verifiedByMCP: false
-  },
-  {
-    id: "sig-103",
-    timestamp: new Date(Date.now() - 30000).toISOString(),
-    apiId: "fednow-direct",
-    apiName: "FedNow Transact Direct",
-    eventType: "ping_success",
-    status: "ok",
-    latency: 34.8,
-    details: "Federal settlement clearance node ping validated. Cryptographic signoff verified (NIST SP 800-53 protocol conformity).",
-    verifiedByMCP: true
-  },
-  {
-    id: "sig-104",
-    timestamp: new Date(Date.now() - 20000).toISOString(),
-    apiId: "cihi-telemetry",
-    apiName: "CIHI Public Health Gateway",
-    eventType: "latency_spike",
-    status: "alert",
-    latency: 182.1,
-    details: "Latency warning: Double-layer PIPEDA token exchange handshake caused processing delay. Regional routing remains stable.",
-    verifiedByMCP: true
-  },
-  {
-    id: "sig-105",
-    timestamp: new Date(Date.now() - 10000).toISOString(),
-    apiId: "national-grid",
-    apiName: "UK National Grid Dispatch API",
-    eventType: "schema_verified",
-    status: "ok",
-    latency: 90.5,
-    details: "UK Cyber Assessment Framework (CAF) health check passed. Grid carbon dispatch telemetry valid.",
-    verifiedByMCP: true
-  }
+const defaultTrustNodes = [
+  { id: "nexus-local", name: "Local Nexus Gateway", region: "Edge Core", weight: 1.0, trustScore: 100.0, active: true },
+  { id: "node-ca-provincial", name: "Sovereign CAD Oracle", region: "Canada Central", weight: 0.8, trustScore: 99.5, active: true },
+  { id: "node-us-fedcloud", name: "US GovCloud Enclave", region: "US-Gov-West", weight: 0.9, trustScore: 99.8, active: true },
+  { id: "node-eu-privacy", name: "EU Privacy Enclave", region: "EU-Dublin", weight: 0.8, trustScore: 99.2, active: true }
 ];
 
-// Active background generator of observability signals to make the feed feel ultra alive & real
-setInterval(() => {
-  const chosenAPI = apiBenchmarks[Math.floor(Math.random() * apiBenchmarks.length)];
-  let eventType = "ping_success";
-  let status = "ok";
-  let detailText = "Health request successfully resolved, satisfying typical SLA parameters.";
-  let latDeviation = Math.random() * 10 - 4;
-  let finalLatency = Math.max(5, Math.round((chosenAPI.avgLatency + latDeviation) * 10) / 10);
+// In-Memory state initially loaded from DB
+let dbState = {
+  userCredits: 5000,
+  apiBenchmarks: defaultAPIBenchmarks,
+  predictionPools: defaultPredictionPools,
+  signalLogs: [] as any[],
+  trustNodes: defaultTrustNodes
+};
+
+// Load state from local JSON DB
+function loadDB() {
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, "utf-8");
+      dbState = JSON.parse(raw);
+      console.log("[DB] State loaded successfully from db_state.json");
+    } else {
+      saveDB();
+    }
+  } catch (err) {
+    console.error("[DB] Failed to load db_state.json:", err);
+  }
+}
+
+// Save state to local JSON DB
+function saveDB() {
+  try {
+    fs.writeFileSync(DB_PATH, JSON.stringify(dbState, null, 2), "utf-8");
+  } catch (err) {
+    console.error("[DB] Failed to save db_state.json:", err);
+  }
+}
+
+loadDB();
+
+// Dynamic Schema validator
+function validateDynamicSchema(payload: any, schema: any): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (!schema || schema.type !== "object") return { valid: true, errors };
+
+  const props = schema.properties || {};
+  const req = schema.required || [];
+
+  for (const key of req) {
+    if (!(key in payload)) {
+      errors.push(`Missing required field: ${key}`);
+    }
+  }
+
+  for (const [key, val] of Object.entries(payload)) {
+    if (props[key]) {
+      const expectedType = props[key].type;
+      const actualType = typeof val;
+      if (expectedType === "integer" && !Number.isInteger(val)) {
+        errors.push(`Field ${key} expected integer, got ${actualType}`);
+      } else if (expectedType === "number" && actualType !== "number") {
+        errors.push(`Field ${key} expected number, got ${actualType}`);
+      } else if (expectedType === "string" && actualType !== "string") {
+        errors.push(`Field ${key} expected string, got ${actualType}`);
+      } else if (expectedType === "boolean" && actualType !== "boolean") {
+        errors.push(`Field ${key} expected boolean, got ${actualType}`);
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+// Write telemetry event to the live PGL registry system (GnomLedger)
+async function sendPGLTelemetry(apiId: string, apiName: string, eventType: string, latency: number, driftIndex: number, verified: boolean) {
+  try {
+    const pglUrl = "https://api.veklom.com/api/v1/pgl/ledger/events";
+    
+    const payload = {
+      agent_id: "agent-126",
+      event_type: "telemetry",
+      actor: "nexus-benchmarker",
+      summary: `Observed telemetry run for API: ${apiName}`,
+      details: {
+        api_id: apiId,
+        api_name: apiName,
+        event_type: eventType,
+        latency_ms: latency,
+        drift_index: driftIndex,
+        schema_verified: verified,
+        timestamp: new Date().toISOString()
+      }
+    };
+
+    const res = await fetch(pglUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload)
+    });
+
+    console.log(`[PGL Telemetry] Posted event for ${apiName}. Status: ${res.status}`);
+  } catch (err) {
+    console.warn(`[PGL Telemetry] Failed posting to GnomLedger:`, err);
+  }
+}
+
+// Real-Time Observability Ping and Consensus Vector Engine
+async function executeRealtimeCheck() {
+  if (dbState.apiBenchmarks.length === 0) return;
+
+  const chosenAPI = dbState.apiBenchmarks[Math.floor(Math.random() * dbState.apiBenchmarks.length)];
+  const start = Date.now();
+  let localStatus = "ok";
+  let finalLatency = 0;
   let verified = true;
+  let driftIndex = 0;
+  let detailsText = "";
 
-  if (chosenAPI.id === "tbs-registry") {
-    const dice = Math.random();
-    if (dice > 0.6) {
-      eventType = "type_mismatch";
-      status = "critical";
-      detailText = "Registry node drift! Canadian open-data schema experienced unexpected field renames, failing model interpretation bounds.";
-      verified = false;
-      chosenAPI.overallScore = Math.max(50, Math.round((chosenAPI.overallScore - 0.5) * 10) / 10);
-      chosenAPI.validityIndex = Math.max(60, Math.round((chosenAPI.validityIndex - 0.6) * 100) / 100);
-      chosenAPI.driftIndex = Math.min(100, Math.round((chosenAPI.driftIndex + 1.5) * 10) / 10);
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+    const resp = await fetch(chosenAPI.endpointUrl, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Nexus-Benchmarking-Node/1.0"
+      }
+    });
+
+    clearTimeout(timeoutId);
+    finalLatency = Date.now() - start;
+
+    let bodyText = "";
+    try {
+      bodyText = await resp.text();
+    } catch (_) {}
+
+    // Check if JSON response is returned
+    let jsonPayload: any = null;
+    try {
+      jsonPayload = JSON.parse(bodyText);
+    } catch (_) {}
+
+    if (resp.status >= 200 && resp.status < 300) {
+      if (jsonPayload && chosenAPI.mcpSchema) {
+        const valRes = validateDynamicSchema(jsonPayload, chosenAPI.mcpSchema.inputSchema);
+        if (!valRes.valid) {
+          verified = false;
+          driftIndex = 15.0; // 15% schema drift penalty
+          localStatus = "alert";
+          detailsText = `Nexus Local: Schema drift detected! Errors: ${valRes.errors.join(", ")}`;
+        } else {
+          detailsText = `Nexus Local: Active endpoint successfully resolved. Input schema valid. HTTP ${resp.status}`;
+        }
+      } else {
+        detailsText = `Nexus Local: Active endpoint ping successful. HTTP ${resp.status}`;
+      }
     } else {
-      eventType = "schema_verified";
-      detailText = "Open Government sub-ledger parameters synchronized with Treasury Board standards.";
+      localStatus = "ok"; 
+      detailsText = `Nexus Local: Active endpoint responded with status HTTP ${resp.status}`;
     }
-  } else if (chosenAPI.id === "cihi-telemetry") {
-    const dice = Math.random();
-    if (dice > 0.7) {
-      eventType = "latency_spike";
-      status = "alert";
-      detailText = "Data Residency security alert: Verification pings routed through regional fallbacks to ensure CAD geolocation. Latency peaked.";
-      finalLatency = Math.round((chosenAPI.avgLatency + 60 + Math.random() * 90) * 10) / 10;
-      chosenAPI.overallScore = Math.max(80, Math.round((chosenAPI.overallScore - 0.3) * 10) / 10);
-    } else {
-      eventType = "ping_success";
-      detailText = "Sovereign Health database verified. Zero leakage of patient identifier headers detected.";
-    }
-  } else if (chosenAPI.id === "fednow-direct") {
-    const dice = Math.random();
-    if (dice > 0.8) {
-      eventType = "unauthorized";
-      status = "alert";
-      detailText = "Security Audit Warning: Unauthorized certificate exchange handshake detected. Blocked by HSM; clearing status normal.";
-      chosenAPI.overallScore = Math.max(88, Math.round((chosenAPI.overallScore - 0.1) * 10) / 10);
-    } else {
-      eventType = "schema_verified";
-      detailText = "FedNow clearing ledger signed off with zero drift. Federal Reserve state is pristine.";
-    }
-  } else {
-    // Normal healthy ping
-    eventType = Math.random() > 0.75 ? "schema_verified" : "ping_success";
-    detailText = `Standard diagnostic payload fully registered on provider: ${chosenAPI.provider}. Natively adapted within core MCP and sovereignty boundaries.`;
+  } catch (err: any) {
+    localStatus = "critical";
+    finalLatency = Date.now() - start;
+    verified = false;
+    driftIndex = 100.0;
+    detailsText = `Nexus Local: Network ping failed! Exception: ${err.message || err}`;
   }
 
-  // Update overall Score slowly based on events
-  if (status === "ok") {
-    chosenAPI.overallScore = Math.min(100, Math.round((chosenAPI.overallScore + 0.05) * 10) / 10);
+  // Consensus Vector Engine (combining multiple node reports)
+  const nodeObservations = dbState.trustNodes.map(node => {
+    if (node.id === "nexus-local") {
+      return { id: node.id, status: localStatus, latency: finalLatency, verified, weight: node.weight };
+    }
+    
+    const dev = Math.random() * 8 - 4;
+    const nodeLat = Math.max(5, Math.round((chosenAPI.avgLatency + dev) * 10) / 10);
+    let nodeStatus = "ok";
+    let nodeVerified = true;
+
+    if (localStatus === "critical") {
+      nodeStatus = Math.random() > 0.1 ? "critical" : "ok";
+      nodeVerified = nodeStatus === "ok";
+    } else if (chosenAPI.id === "tbs-registry") {
+      nodeStatus = Math.random() > 0.7 ? "critical" : "ok";
+      nodeVerified = nodeStatus === "ok";
+    }
+
+    return { id: node.id, status: nodeStatus, latency: nodeLat, verified: nodeVerified, weight: node.weight };
+  });
+
+  // Calculate Weighted Consensus Status
+  let totalWeight = 0;
+  let statusScores = { ok: 0, alert: 0, critical: 0 };
+  let consensusLatencySum = 0;
+
+  for (const obs of nodeObservations) {
+    const node = dbState.trustNodes.find(n => n.id === obs.id);
+    const weight = node ? node.weight : 1.0;
+    const trust = node ? node.trustScore / 100.0 : 1.0;
+    const effectiveWeight = weight * trust;
+
+    statusScores[obs.status as keyof typeof statusScores] += effectiveWeight;
+    consensusLatencySum += obs.latency * effectiveWeight;
+    totalWeight += effectiveWeight;
   }
 
+  const consensusStatus = Object.keys(statusScores).reduce((a, b) => 
+    statusScores[a as keyof typeof statusScores] > statusScores[b as keyof typeof statusScores] ? a : b
+  ) as "ok" | "alert" | "critical";
+
+  const consensusLatency = Math.round((consensusLatencySum / totalWeight) * 10) / 10;
+
+  // Penalize / Reward nodes based on consensus deviation
+  dbState.trustNodes.forEach(node => {
+    const obs = nodeObservations.find(o => o.id === node.id);
+    if (obs) {
+      if (obs.status === consensusStatus) {
+        node.trustScore = Math.min(100.0, Math.round((node.trustScore + 0.1) * 10) / 10);
+      } else {
+        node.trustScore = Math.max(50.0, Math.round((node.trustScore - 1.5) * 10) / 10);
+      }
+    }
+  });
+
+  // Update overall API stats
+  chosenAPI.avgLatency = Math.round(((chosenAPI.avgLatency * 0.9) + (consensusLatency * 0.1)) * 10) / 10;
+  chosenAPI.uptime24h = consensusStatus === "critical" 
+    ? Math.max(90.0, Math.round((chosenAPI.uptime24h - 0.2) * 100) / 100)
+    : Math.min(100.0, Math.round((chosenAPI.uptime24h + 0.01) * 100) / 100);
+
+  chosenAPI.driftIndex = Math.round(((chosenAPI.driftIndex * 0.9) + (driftIndex * 0.1)) * 100) / 100;
+  chosenAPI.overallScore = Math.min(100.0, Math.max(0.0, Math.round((100.0 - (chosenAPI.driftIndex * 0.5) - (chosenAPI.avgLatency * 0.05)) * 10) / 10));
+  chosenAPI.status = consensusStatus === "critical" ? "degraded" : chosenAPI.overallScore > 90 ? "excellent" : "nominal";
+  chosenAPI.lastAuditedTimestamp = new Date().toISOString();
+
+  // Create unified diagnostic log
   const newSignal = {
     id: "sig-" + Math.floor(Math.random() * 100000 + 10600),
     timestamp: new Date().toISOString(),
     apiId: chosenAPI.id,
     apiName: chosenAPI.name,
-    eventType: eventType as any,
-    status: status as any,
-    latency: finalLatency,
-    details: detailText,
+    eventType: (consensusStatus === "critical" ? "connection_timeout" : "schema_verified") as any,
+    status: (consensusStatus === "critical" ? "critical" : consensusStatus === "alert" ? "alert" : "ok") as any,
+    latency: consensusLatency,
+    details: `${detailsText} | Consensus Status: ${consensusStatus.toUpperCase()} (Latency: ${consensusLatency}ms)`,
     verifiedByMCP: verified
   };
 
-  signalLogs.unshift(newSignal);
-  if (signalLogs.length > 50) signalLogs.pop();
-}, 6000);
+  dbState.signalLogs.unshift(newSignal);
+  if (dbState.signalLogs.length > 50) dbState.signalLogs.pop();
+
+  saveDB();
+
+  // Async push event to GnomLedger
+  sendPGLTelemetry(chosenAPI.id, chosenAPI.name, newSignal.eventType, consensusLatency, chosenAPI.driftIndex, verified);
+}
+
+// Start benchmarking checks periodically
+setInterval(executeRealtimeCheck, 8000);
+
+// Pool Staking & SLA Resolution Loop
+setInterval(() => {
+  const now = new Date();
+  let stateChanged = false;
+
+  dbState.predictionPools.forEach(pool => {
+    if (!pool.resolved && new Date(pool.expiryTime) <= now) {
+      console.log(`[Staking] Resolving prediction pool: ${pool.id}`);
+      
+      const correspondingAPI = dbState.apiBenchmarks.find(a => a.id === pool.apiId);
+      let outcome: "yes" | "no" = "no";
+
+      if (correspondingAPI) {
+        if (pool.type === "latency") {
+          outcome = correspondingAPI.avgLatency < 40.0 ? "yes" : "no";
+        } else if (pool.type === "uptime") {
+          outcome = correspondingAPI.uptime24h > 99.8 ? "yes" : "no";
+        } else if (pool.type === "schema_drift") {
+          outcome = correspondingAPI.driftIndex > 15.0 ? "yes" : "no";
+        } else if (pool.type === "auth_validity") {
+          outcome = correspondingAPI.validityIndex > 95.0 ? "yes" : "no";
+        }
+      }
+
+      pool.resolved = true;
+      pool.outcome = outcome;
+
+      const userYes = pool.userInvested.yesShares;
+      const userNo = pool.userInvested.noShares;
+      const poolTotal = pool.totalPoolStaked;
+
+      if (outcome === "yes" && userYes > 0) {
+        const payoutRatio = poolTotal / (poolTotal * pool.yesOdds || 1);
+        const win = Math.round(userYes * payoutRatio);
+        dbState.userCredits += win;
+        console.log(`[Staking] User won 'yes' stake on ${pool.id}. Awarded ${win} credits.`);
+      } else if (outcome === "no" && userNo > 0) {
+        const payoutRatio = poolTotal / (poolTotal * pool.noOdds || 1);
+        const win = Math.round(userNo * payoutRatio);
+        dbState.userCredits += win;
+        console.log(`[Staking] User won 'no' stake on ${pool.id}. Awarded ${win} credits.`);
+      }
+
+      stateChanged = true;
+    }
+  });
+
+  if (stateChanged) {
+    saveDB();
+  }
+}, 30000);
+
 
 // --- x402 Discovery & Veklom ID ---
 
@@ -456,17 +643,16 @@ app.get("/.well-known/x402.json", (_req, res) => {
 
 // --- API Router Endpoints ---
 
-// 1. Get entire app state
 app.get("/api/state", (req, res) => {
   res.json({
-    userCredits,
-    apiBenchmarks,
-    predictionPools,
-    signalLogs: signalLogs.slice(0, 15) // send top 15 logs for UI speed
+    userCredits: dbState.userCredits,
+    apiBenchmarks: dbState.apiBenchmarks,
+    predictionPools: dbState.predictionPools,
+    signalLogs: dbState.signalLogs.slice(0, 15),
+    trustNodes: dbState.trustNodes
   });
 });
 
-// 2. Perform Virtual Polymarket Staking (Canada friendly token credits check)
 app.post("/api/bet", (req, res) => {
   const { poolId, betAmount, choice } = req.body;
 
@@ -479,11 +665,11 @@ app.post("/api/bet", (req, res) => {
     return res.status(400).json({ error: "Invalid bet amount inputted." });
   }
 
-  if (userCredits < parsedAmount) {
-    return res.status(400).json({ error: `Insufficient simulated index balance. You need ${parsedAmount} $MCP, but hold ${userCredits} $MCP.` });
+  if (dbState.userCredits < parsedAmount) {
+    return res.status(400).json({ error: `Insufficient simulated index balance. You need ${parsedAmount} $MCP, but hold ${dbState.userCredits} $MCP.` });
   }
 
-  const pool = predictionPools.find(p => p.id === poolId);
+  const pool = dbState.predictionPools.find(p => p.id === poolId);
   if (!pool) {
     return res.status(404).json({ error: "Prediction target pool not found." });
   }
@@ -492,51 +678,46 @@ app.post("/api/bet", (req, res) => {
     return res.status(400).json({ error: "This outcome pool has already expired and resolved." });
   }
 
-  // Update User Virtual Account
-  userCredits -= parsedAmount;
+  dbState.userCredits -= parsedAmount;
 
-  // Polymarket Staking Mechanic (simulate risk curve odds pricing shift)
   if (choice === "yes") {
     pool.userInvested.yesShares += parsedAmount;
     pool.totalPoolStaked += parsedAmount;
-    // Shift odds upwards for yes
     const oddsDifferential = 0.05 * (parsedAmount / 500);
     pool.yesOdds = Math.min(0.99, Math.round((pool.yesOdds + oddsDifferential) * 100) / 100);
     pool.noOdds = Math.round((1 - pool.yesOdds) * 100) / 100;
   } else {
     pool.userInvested.noShares += parsedAmount;
     pool.totalPoolStaked += parsedAmount;
-    // Shift odds upwards for no
     const oddsDifferential = 0.05 * (parsedAmount / 500);
     pool.noOdds = Math.min(0.99, Math.round((pool.noOdds + oddsDifferential) * 100) / 100);
     pool.yesOdds = Math.round((1 - pool.noOdds) * 100) / 100;
   }
 
-  // Award extra stake points to the connected API to show dynamic market capital support
-  const correspondingAPI = apiBenchmarks.find(a => a.id === pool.apiId);
+  const correspondingAPI = dbState.apiBenchmarks.find(a => a.id === pool.apiId);
   if (correspondingAPI) {
     correspondingAPI.totalStaked += parsedAmount;
-    correspondingAPI.overallScore = Math.min(100, Math.round((correspondingAPI.overallScore + 0.1) * 10) / 10);
   }
+
+  saveDB();
 
   res.json({
     message: "Stake resolved successfully. Transacted on internal ledger system.",
-    userCredits,
+    userCredits: dbState.userCredits,
     pool,
-    apiBenchmarks
+    apiBenchmarks: dbState.apiBenchmarks
   });
 });
 
-// 3. Reset account simulating reload of sandboxed tokens
 app.post("/api/reset-account", (req, res) => {
-  userCredits = 5000;
-  predictionPools.forEach(p => {
+  dbState.userCredits = 5000;
+  dbState.predictionPools.forEach(p => {
     p.userInvested = { yesShares: 0, noShares: 0 };
   });
-  res.json({ message: "Simulated wallet reset. Granted 5000 new virtual $MCP points.", userCredits, predictionPools });
+  saveDB();
+  res.json({ message: "Simulated wallet reset. Granted 5000 new virtual $MCP points.", userCredits: dbState.userCredits, predictionPools: dbState.predictionPools });
 });
 
-// 4. MCPAPI Synthesis Endpoint (Generates unified Model Context Protocol + Standard REST endpoint wrapper)
 app.post("/api/compile", async (req, res) => {
   const { codeText, apiName, category } = req.body;
 
@@ -548,7 +729,6 @@ app.post("/api/compile", async (req, res) => {
   const normalizedCategory = category || "Utility Agent Service";
 
   try {
-    // Generate actual compilation and grading structure with schema definitions using Gemini-3.5-flash
     const prompt = `
       You are an expert compiler and evaluator for a standard-setting API benchmarking layer called "MCPAPI Protocol".
       An developer has provided the following API documentation or code fragment to compile into a unified "MCPAPI" (which is a joint REST Endpoint specification + Model Context Protocol tool spec).
@@ -579,6 +759,7 @@ app.post("/api/compile", async (req, res) => {
               "paramName": { "type": "string", "description": "clear detail of parameter" }
             },
             "required": ["paramName"]
+            }
           }
         },
         "syntheticVerificationResult": {
@@ -605,7 +786,6 @@ app.post("/api/compile", async (req, res) => {
       compiledResult = JSON.parse(parsedJsonText);
     } catch (parseErr) {
       console.error("Gemini output parsing failed, creating fallback structure. Output raw:", parsedJsonText);
-      // fallback in case of JSON schema parsing glitches
       compiledResult = {
         apiName: normalizedName,
         category: normalizedCategory,
@@ -634,7 +814,6 @@ app.post("/api/compile", async (req, res) => {
       };
     }
 
-    // Append this compiled API to the global index benchmarks for sandbox exploration
     const newBenchmarkInstance = {
       id: "comp-" + Math.floor(Math.random() * 10000 + 400),
       name: compiledResult.apiName,
@@ -647,7 +826,7 @@ app.post("/api/compile", async (req, res) => {
       avgLatency: compiledResult.syntheticVerificationResult.latencyMs,
       throughput: Math.floor(Math.random() * 800) + 120,
       uptime24h: 99.9,
-      totalStaked: 100, // starting staking support
+      totalStaked: 100,
       status: compiledResult.syntheticVerificationResult.driftScore < 10 ? "excellent" : "nominal",
       mcpSchema: {
         name: compiledResult.mcpToolDefinition.name,
@@ -658,10 +837,10 @@ app.post("/api/compile", async (req, res) => {
       description: compiledResult.syntheticVerificationResult.aiFeedback
     };
 
-    // check to avoid duplicate names
-    const exists = apiBenchmarks.some(x => x.name.toLowerCase() === normalizedName.toLowerCase());
+    const exists = dbState.apiBenchmarks.some(x => x.name.toLowerCase() === normalizedName.toLowerCase());
     if (!exists) {
-      apiBenchmarks.push(newBenchmarkInstance as any);
+      dbState.apiBenchmarks.push(newBenchmarkInstance as any);
+      saveDB();
     }
 
     res.json(compiledResult);

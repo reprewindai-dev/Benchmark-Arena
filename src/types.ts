@@ -86,3 +86,13 @@ export interface MCPAPICompilationResult {
     aiFeedback: string;
   };
 }
+
+export interface TrustNode {
+  id: string;
+  name: string;
+  region: string;
+  weight: number;
+  trustScore: number;
+  active: boolean;
+}
+
